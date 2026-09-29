@@ -84,6 +84,21 @@ func IsSessionDirActive(sessionDir string) bool {
 	return false
 }
 
+// VerifyRaySessionDirWithinTmpRoot verifies that resolvedPath resides within
+// the configured Ray temporary root directory.
+func VerifyRaySessionDirWithinTmpRoot(resolvedPath string) error {
+	tmpRoot := GetTmpRayRoot()
+	realTmpRoot, err := filepath.EvalSymlinks(tmpRoot)
+	if err != nil {
+		realTmpRoot = filepath.Clean(tmpRoot)
+	}
+	rel, err := filepath.Rel(realTmpRoot, resolvedPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("session_latest resolves outside %s: %s", realTmpRoot, resolvedPath)
+	}
+	return nil
+}
+
 func GetSessionDir() (string, error) {
 	var lastErr error
 	for i := 0; i < 12; i++ {
@@ -103,6 +118,9 @@ func GetSessionDir() (string, error) {
 		}
 
 		if resolveErr == nil {
+			if err := VerifyRaySessionDirWithinTmpRoot(resolvedPath); err != nil {
+				return "", err
+			}
 			if IsSessionDirActive(resolvedPath) {
 				return resolvedPath, nil
 			}
@@ -128,8 +146,8 @@ func MoveSessionLogsToPrevLogs(sessionDir, nodeID string) error {
 	sessionName := filepath.Base(sessionDir)
 
 	oldLogsDir := filepath.Join(sessionDir, "logs")
-	if _, err := os.Stat(oldLogsDir); err != nil {
-		// No logs directory, nothing to move
+	if info, err := os.Lstat(oldLogsDir); err != nil || !info.IsDir() {
+		// No real logs directory, nothing to move
 		return nil
 	}
 

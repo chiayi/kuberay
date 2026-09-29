@@ -129,6 +129,20 @@ func (r *RayLogHandler) Run(stop <-chan struct{}) error {
 	return nil
 }
 
+// resolveSafeSessionLatestDir resolves the session_latest symlink and verifies
+// that its target resides within the configured Ray temp root directory.
+func resolveSafeSessionLatestDir() (string, error) {
+	sessionLatestDir := utils.GetRaySessionLatestPath()
+	sessionRealDir, err := filepath.EvalSymlinks(sessionLatestDir)
+	if err != nil {
+		return "", err
+	}
+	if err := utils.VerifyRaySessionDirWithinTmpRoot(sessionRealDir); err != nil {
+		return "", err
+	}
+	return sessionRealDir, nil
+}
+
 // processSessionLatestLogs processes logs in the configured session_latest/logs directory
 // on shutdown, using the real session ID and node ID
 func (r *RayLogHandler) processSessionLatestLogs() {
@@ -136,7 +150,7 @@ func (r *RayLogHandler) processSessionLatestLogs() {
 
 	// Resolve the session_latest symlink to get the real session directory
 	sessionLatestDir := utils.GetRaySessionLatestPath()
-	sessionRealDir, err := filepath.EvalSymlinks(sessionLatestDir)
+	sessionRealDir, err := resolveSafeSessionLatestDir()
 	if err != nil {
 		logrus.Errorf("Failed to resolve session_latest symlink: %v", err)
 		return
@@ -171,9 +185,12 @@ func (r *RayLogHandler) processSessionLatestLogs() {
 	logsDir := filepath.Join(sessionLatestDir, utils.RAY_SESSIONDIR_LOGDIR_NAME)
 	dirExist := false
 	for i := 0; i < 10; i++ {
-		if _, err := os.Stat(logsDir); os.IsNotExist(err) {
+		if info, err := os.Lstat(logsDir); os.IsNotExist(err) {
 			logrus.Warnf("Logs directory does not exist: %s", logsDir)
 			time.Sleep(time.Millisecond * 10)
+		} else if err != nil || !info.IsDir() {
+			logrus.Errorf("Invalid logs directory (not a real directory): %s", logsDir)
+			return
 		} else {
 			dirExist = true
 			break
@@ -382,7 +399,7 @@ func (r *RayLogHandler) WatchPrevLogsLoops() {
 
 			// Handle new directories being created
 			if event.Op&fsnotify.Create == fsnotify.Create {
-				info, err := os.Stat(event.Name)
+				info, err := os.Lstat(event.Name)
 				if err != nil {
 					logrus.Errorf("Failed to stat %s: %v", event.Name, err)
 					continue
@@ -407,7 +424,7 @@ func (r *RayLogHandler) WatchPrevLogsLoops() {
 
 			// Handle new directories being created in session directories
 			if event.Op&fsnotify.Create == fsnotify.Create {
-				info, err := os.Stat(event.Name)
+				info, err := os.Lstat(event.Name)
 				if err != nil {
 					logrus.Errorf("Failed to stat %s: %v", event.Name, err)
 					continue
@@ -443,7 +460,7 @@ func (r *RayLogHandler) WatchPrevLogsLoops() {
 
 			// Handle new directories or files being created in node directories
 			if event.Op&fsnotify.Create == fsnotify.Create {
-				info, err := os.Stat(event.Name)
+				info, err := os.Lstat(event.Name)
 				if err != nil {
 					logrus.Errorf("Failed to stat %s: %v", event.Name, err)
 					continue
@@ -603,9 +620,12 @@ func (r *RayLogHandler) processPrevLogsDir(sessionNodeDir string) {
 	logsDir := filepath.Join(sessionNodeDir, utils.RAY_SESSIONDIR_LOGDIR_NAME)
 	dirExist := false
 	for i := 0; i < 10; i++ {
-		if _, err := os.Stat(logsDir); os.IsNotExist(err) {
+		if info, err := os.Lstat(logsDir); os.IsNotExist(err) {
 			logrus.Warnf("Logs directory does not exist: %s", logsDir)
 			time.Sleep(time.Millisecond * 10)
+		} else if err != nil || !info.IsDir() {
+			logrus.Errorf("Invalid logs directory (not a real directory): %s", logsDir)
+			return
 		} else {
 			dirExist = true
 			break
@@ -834,11 +854,10 @@ func (r *RayLogHandler) WatchSessionLatestLoops() {
 
 // Polls if the active session changes, when it does, it moves the old session logs to a prev-logs/ folder.
 func (r *RayLogHandler) PollActiveSessionChanges() {
-	tmpRayRoot := utils.GetTmpRayRoot()
-	symlinkPath := filepath.Join(tmpRayRoot, "session_latest")
+	symlinkPath := utils.GetRaySessionLatestPath()
 
 	var lastResolvedDir string
-	currentActiveDir, err := filepath.EvalSymlinks(symlinkPath)
+	currentActiveDir, err := resolveSafeSessionLatestDir()
 	if err == nil && currentActiveDir != "" {
 		if r.SessionDir != "" && currentActiveDir != r.SessionDir {
 			logrus.Infof("PollActiveSessionChanges: detected startup session change from %s to %s. Relocating startup session logs.", r.SessionDir, currentActiveDir)
@@ -866,7 +885,7 @@ func (r *RayLogHandler) PollActiveSessionChanges() {
 			logrus.Info("PollActiveSessionChanges: stopping active session poller")
 			return
 		case <-ticker.C:
-			newResolvedDir, err := filepath.EvalSymlinks(symlinkPath)
+			newResolvedDir, err := resolveSafeSessionLatestDir()
 			if err != nil || newResolvedDir == "" {
 				continue
 			}

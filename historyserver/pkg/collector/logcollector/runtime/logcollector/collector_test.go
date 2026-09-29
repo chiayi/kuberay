@@ -279,6 +279,46 @@ func TestProcessLogs_SkipSymlinks(t *testing.T) {
 		}
 	}
 	mockWriter.mu.Unlock()
+	// Verify a symlinked logs directory itself is also rejected
+	symNodeDir := filepath.Join(handler.prevLogsDir, "session-symdir", nodeID)
+	if err := os.MkdirAll(symNodeDir, 0755); err != nil {
+		t.Fatalf("Failed to create symNodeDir: %v", err)
+	}
+	if err := os.Symlink(logsDir, filepath.Join(symNodeDir, utils.RAY_SESSIONDIR_LOGDIR_NAME)); err != nil {
+		t.Fatalf("Failed to symlink logs dir: %v", err)
+	}
+	handler.processPrevLogsDir(symNodeDir)
+	if got := len(mockWriter.written()); got != 1 {
+		t.Fatalf("Expected no additional files uploaded when logs directory is a symlink, got %d", got)
+	}
+}
+
+func TestProcessSessionLatestLogs_RejectExternalTarget(t *testing.T) {
+	baseDir, cleanup := setupRayTestEnvironment(t)
+	defer cleanup()
+	t.Setenv("RAY_TMP_ROOT", baseDir)
+
+	externalDir := t.TempDir()
+	createTestLogFile(t, filepath.Join(externalDir, "logs", "secret.log"), "secret")
+
+	mockWriter := NewMockStorageWriter()
+	handler := &RayLogHandler{
+		Writer:              mockWriter,
+		RootDir:             "/test-root",
+		RayClusterName:      "test-cluster",
+		RayClusterNamespace: "cluster-123",
+		RayNodeName:         "node-1",
+	}
+
+	sessionLatest := filepath.Join(baseDir, "session_latest")
+	os.Remove(sessionLatest)
+	if err := os.Symlink(externalDir, sessionLatest); err != nil {
+		t.Fatalf("Failed to symlink session_latest: %v", err)
+	}
+	handler.processSessionLatestLogs()
+	if got := len(mockWriter.written()); got != 0 {
+		t.Fatalf("Expected 0 files uploaded for external session_latest, got %d", got)
+	}
 }
 
 func TestPollActiveSessionChanges(t *testing.T) {
@@ -437,8 +477,13 @@ func TestNodeIDRefresh(t *testing.T) {
 
 	os.Setenv("FQ_RAY_IP", ts.URL)
 
+	sessionDir := filepath.Join(baseDir, "session_2026-07-08_15-00-00_123456_1")
+	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+		t.Fatalf("failed to create sessionDir: %v", err)
+	}
+
 	handler := &RayLogHandler{
-		SessionDir:             baseDir,
+		SessionDir:             sessionDir,
 		prevLogsDir:            filepath.Join(baseDir, "prev-logs"),
 		persistCompleteLogsDir: filepath.Join(baseDir, "persist-complete-logs"),
 		ShutdownChan:           make(chan struct{}),
@@ -446,7 +491,7 @@ func TestNodeIDRefresh(t *testing.T) {
 	}
 
 	symlinkPath := filepath.Join(baseDir, "session_latest")
-	if err := os.Symlink(baseDir, symlinkPath); err != nil {
+	if err := os.Symlink(sessionDir, symlinkPath); err != nil {
 		t.Fatalf("failed to create symlink: %v", err)
 	}
 	defer os.Remove(symlinkPath)

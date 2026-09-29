@@ -885,7 +885,7 @@ func (ec *EventCollector) initDiskUsage() {
 func (ec *EventCollector) resumePendingFiles() {
 	// {dataDir}/{cluster_name}_{cluster_namespace}
 	clusterRoot := filepath.Join(ec.dataDir, ec.clusterKey())
-	entries, err := os.Stat(clusterRoot)
+	entries, err := os.Lstat(clusterRoot)
 	if err != nil || !entries.IsDir() {
 		return
 	}
@@ -902,7 +902,7 @@ func (ec *EventCollector) resumePendingFiles() {
 	jsonlFiles := make(map[string]pendingFile) // keyed by full path
 
 	_ = filepath.Walk(clusterRoot, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
 
@@ -923,8 +923,14 @@ func (ec *EventCollector) resumePendingFiles() {
 		var sessionName, category string
 		switch {
 		case len(parts) == 3 && parts[1] == categoryNodeEvents:
+			if !isSafePathComponent(parts[0]) {
+				return nil
+			}
 			sessionName, category = parts[0], categoryNodeEvents
 		case len(parts) == 4 && parts[1] == categoryJobPrefix:
+			if !isSafePathComponent(parts[0]) || !isSafePathComponent(parts[2]) {
+				return nil
+			}
 			sessionName, category = parts[0], path.Join(categoryJobPrefix, parts[2])
 		default:
 			return nil

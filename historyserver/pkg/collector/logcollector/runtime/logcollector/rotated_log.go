@@ -120,7 +120,7 @@ func (r *RayLogHandler) scanRotatedLogs(stop <-chan struct{}) {
 // collectActiveSessionRotatedLogs re-resolves session_latest on every pass so
 // backups are attributed to the session that produced them.
 func (r *RayLogHandler) collectActiveSessionRotatedLogs(stop <-chan struct{}) {
-	sessionDir, err := filepath.EvalSymlinks(utils.GetRaySessionLatestPath())
+	sessionDir, err := resolveSafeSessionLatestDir()
 	if err != nil {
 		logrus.Debugf("Rotated log scan: session_latest is not resolvable yet: %v", err)
 		return

@@ -689,3 +689,28 @@ func TestAtomicInt64Type(t *testing.T) {
 	x.Store(5)
 	assert.Equal(t, int64(5), x.Load())
 }
+
+func TestEventCollector_PathValidationAndSymlinkSkip(t *testing.T) {
+	ec := newTestCollector(t, newMockWriter(), Options{CompressionEnabled: true})
+
+	for _, s := range []string{".", "..", "../other", "a/b", `a\b`} {
+		body, _ := json.Marshal([]map[string]interface{}{
+			{"eventId": "e1", "eventType": "NODE_LIFECYCLE_EVENT", "timestamp": "2026-04-22T10:00:00Z", "sessionName": s},
+		})
+		rec := callPersistEvents(t, ec, body)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "invalid sessionName")
+	}
+	assert.Equal(t, "", getJobID(map[string]interface{}{
+		"taskDefinitionEvent": map[string]interface{}{"jobId": "../../outside"},
+	}))
+
+	dir := filepath.Join(ec.dataDir, ec.clusterKey(), "session_abc", categoryNodeEvents)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	require.NoError(t, os.WriteFile(secret, []byte("secret"), 0o600))
+	require.NoError(t, os.Symlink(secret, filepath.Join(dir, "node-1_123.jsonl")))
+
+	ec.resumePendingFiles()
+	assert.Empty(t, ec.rotationQueue)
+}

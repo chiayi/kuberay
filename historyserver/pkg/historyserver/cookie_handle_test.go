@@ -3,6 +3,7 @@ package historyserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/emicklei/go-restful/v3"
@@ -122,5 +123,53 @@ func TestCookieHandlePassesStoredSessionWhenLiveDisabled(t *testing.T) {
 	}
 	if !reached {
 		t.Error("downstream handler did not run for a stored session")
+	}
+}
+
+func TestCookieHandleRejectsInvalidCookies(t *testing.T) {
+	handler := &ServerHandler{clientManager: newTestClientManager()}
+
+	for _, key := range []string{COOKIE_CLUSTER_NAME_KEY, COOKIE_CLUSTER_NAMESPACE_KEY, COOKIE_SESSION_NAME_KEY, COOKIE_OWNER_NAME_KEY} {
+		for _, val := range []string{".", "..", "../other", "a/b"} {
+			cookies := liveCookies()
+			cookies[COOKIE_SESSION_NAME_KEY] = "session_1"
+			cookies[key] = val
+			if resp, reached := serveThroughCookieHandle(handler, cookies); resp.Code != http.StatusBadRequest || reached {
+				t.Fatalf("expected 400 for %s=%q, got %d (reached=%v)", key, val, resp.Code, reached)
+			}
+		}
+	}
+	if isValidSinglePathSegment(`a\b`) {
+		t.Fatal("expected backslash in path segment to be rejected")
+	}
+}
+
+func TestGetNodeLogsRejectInvalidQueryPaths(t *testing.T) {
+	handler := &ServerHandler{clientManager: newTestClientManager()}
+
+	for _, target := range []string{
+		"/api/v0/logs?node_id=..",
+		"/api/v0/logs?node_id=.",
+		"/api/v0/logs?node_id=node/sub",
+		"/api/v0/logs?node_id=node1&glob=../../etc/*",
+		"/api/v0/logs/file?node_id=..&filename=raylet.out",
+		"/api/v0/logs/file?node_id=node/sub&filename=raylet.out",
+		"/api/v0/logs/file?node_id=node1&filename=.",
+		"/api/v0/logs/file?node_id=node1&filename=..",
+		"/api/v0/logs/file?node_id=node1&filename=a%5Cb",
+	} {
+		req := restful.NewRequest(httptest.NewRequest("GET", target, nil))
+		req.SetAttribute(COOKIE_CLUSTER_NAME_KEY, "cluster-a")
+		req.SetAttribute(COOKIE_CLUSTER_NAMESPACE_KEY, "default")
+		req.SetAttribute(COOKIE_SESSION_NAME_KEY, "session_1")
+		rec := httptest.NewRecorder()
+		if strings.HasPrefix(target, "/api/v0/logs/file") {
+			handler.getNodeLogFile(req, restful.NewResponse(rec))
+		} else {
+			handler.getNodeLogs(req, restful.NewResponse(rec))
+		}
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", target, rec.Code)
+		}
 	}
 }

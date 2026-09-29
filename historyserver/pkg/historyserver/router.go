@@ -1284,7 +1284,7 @@ func (s *ServerHandler) getNodeLogs(req *restful.Request, resp *restful.Response
 		return
 	}
 	nodeID := req.QueryParameter("node_id")
-	if nodeID != "" && !fs.ValidPath(nodeID) {
+	if nodeID != "" && !isValidSinglePathSegment(nodeID) {
 		resp.WriteErrorString(http.StatusBadRequest, fmt.Sprintf("invalid path: path traversal not allowed (node_id=%s)", nodeID))
 		return
 	}
@@ -1298,7 +1298,7 @@ func (s *ServerHandler) getNodeLogs(req *restful.Request, resp *restful.Response
 		base, pattern := doublestar.SplitPattern(glob)
 		glob = pattern
 		if base != "." {
-			if !fs.ValidPath(base) {
+			if !fs.ValidPath(base) || strings.Contains(base, "\\") {
 				resp.WriteErrorString(http.StatusBadRequest, fmt.Sprintf("invalid path: path traversal not allowed (glob=%s)", req.QueryParameter("glob")))
 				return
 			}
@@ -1468,11 +1468,11 @@ func (s *ServerHandler) getNodeLogFile(req *restful.Request, resp *restful.Respo
 	}
 
 	// Prevent path traversal attacks (e.g., ../../etc/passwd)
-	if options.NodeID != "" && !fs.ValidPath(options.NodeID) {
+	if options.NodeID != "" && !isValidSinglePathSegment(options.NodeID) {
 		resp.WriteErrorString(http.StatusBadRequest, fmt.Sprintf("invalid path: path traversal not allowed (node_id=%s)", options.NodeID))
 		return
 	}
-	if options.Filename != "" && !fs.ValidPath(options.Filename) {
+	if options.Filename != "" && (!fs.ValidPath(options.Filename) || options.Filename == "." || strings.Contains(options.Filename, "\\")) {
 		resp.WriteErrorString(http.StatusBadRequest, fmt.Sprintf("invalid path: path traversal not allowed (filename=%s)", options.Filename))
 		return
 	}
@@ -2001,6 +2001,12 @@ func formatTaskForResponse(task eventtypes.Task, detail bool) map[string]interfa
 	return result
 }
 
+// isValidSinglePathSegment reports whether s is a non-empty single path segment
+// containing no path separators or dot-directory references.
+func isValidSinglePathSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\") && fs.ValidPath(s)
+}
+
 // CookieHandle is a preprocessing filter function
 func (s *ServerHandler) CookieHandle(req *restful.Request, resp *restful.Response, chain *restful.FilterChain) {
 	// Get cookie from request
@@ -2031,7 +2037,7 @@ func (s *ServerHandler) CookieHandle(req *restful.Request, resp *restful.Respons
 	}
 
 	// Validate cookie values to prevent path traversal attacks
-	if !fs.ValidPath(clusterName.Value) || !fs.ValidPath(clusterNamespace.Value) || !fs.ValidPath(sessionName.Value) {
+	if !isValidSinglePathSegment(clusterName.Value) || !isValidSinglePathSegment(clusterNamespace.Value) || !isValidSinglePathSegment(sessionName.Value) {
 		resp.WriteHeaderAndEntity(http.StatusBadRequest, fmt.Sprintf("invalid cookie values: path traversal not allowed (cluster_name=%s, cluster_namespace=%s, session_name=%s)", clusterName.Value, clusterNamespace.Value, sessionName.Value))
 		return
 	}
@@ -2042,7 +2048,7 @@ func (s *ServerHandler) CookieHandle(req *restful.Request, resp *restful.Respons
 			return
 		}
 	}
-	if ownerName.Value != "" && !fs.ValidPath(ownerName.Value) {
+	if ownerName.Value != "" && !isValidSinglePathSegment(ownerName.Value) {
 		resp.WriteHeaderAndEntity(http.StatusBadRequest, fmt.Sprintf("invalid cookie values: path traversal not allowed (owner_name=%s)", ownerName.Value))
 		return
 	}
